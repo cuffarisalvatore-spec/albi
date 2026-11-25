@@ -466,7 +466,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
       <button type="button" class="btn" id="btn-install" hidden>Installa l'app</button>
       <button type="button" class="btn" id="btn-out">Esci</button>
     </div>
-    <p class="hint" style="text-align:center;margin:4px 0 0">inBOX · versione 1.6</p>
+    <p class="hint" style="text-align:center;margin:4px 0 0">inBOX · versione 1.7</p>
     <p class="hint" id="acct"></p>
     <div class="seg" id="theme-seg" role="group" aria-label="Tema dell’app"><button type="button" data-theme-mode="auto">Sistema</button><button type="button" data-theme-mode="light">Chiaro</button><button type="button" data-theme-mode="dark">Scuro</button></div>
     <input type="file" id="in-bk" accept=".json,application/json" hidden>
@@ -762,15 +762,35 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
     return a.coverId ? CFG.url.replace(/\/+$/, '') + '/storage/v1/object/public/covers/' + a.coverId : null;
   }
   // immagine di copertina: le copertine remote si chiedono in modalità CORS, così il telefono le tiene in cache con il loro peso reale
-  function covImg(u, onFail, alt) {
-    var img = h('img', { alt: alt || '', loading: 'lazy', decoding: 'async' }), retried = false;
+  // caricamento pigro «fatto in casa»: la copertina parte solo se l'immagine resta in vista un attimo, e se esce prima di arrivare la richiesta si annulla (scorrendo in fretta non si accodano centinaia di richieste inutili)
+  var lazyObs = null;
+  function lazyLoad(img, u) {
+    if (!('IntersectionObserver' in window)) { img.src = u; return; }
+    if (!lazyObs) lazyObs = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        var im = e.target;
+        if (e.isIntersecting) {
+          if (!im.getAttribute('src') && im.__u) { clearTimeout(im.__t); im.__t = setTimeout(function () { if (im.__u) im.src = im.__u; }, 120); }
+        } else {
+          clearTimeout(im.__t);
+          if (im.getAttribute('src') && !im.complete) im.removeAttribute('src');
+        }
+      });
+    }, { rootMargin: '400px 0px' });
+    img.__u = u;
+    var done = function () { img.__u = null; clearTimeout(img.__t); lazyObs.unobserve(img); };
+    img.addEventListener('load', done); img.addEventListener('error', done);
+    lazyObs.observe(img);
+  }
+  function covImg(u, onFail, alt, lazy) {
+    var img = h('img', { alt: alt || '', decoding: 'async' }), retried = false;
     var remote = /^https?:/i.test(u);
     if (remote) img.crossOrigin = 'anonymous';
     img.onerror = function () {
       if (remote && !retried) { retried = true; img.removeAttribute('crossorigin'); img.src = u; return; }
       if (onFail) onFail();
     };
-    img.src = u;
+    if (lazy) lazyLoad(img, u); else img.src = u;
     return img;
   }
   // miniature: accanto a ogni copertina sul server c'è <nome>_t.jpg (lato lungo 480 px, circa 25 KB)
@@ -792,13 +812,13 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
   function covThumb(a, onFail) {
     var full = coverSrc(a);
     if (!full) return null;
-    if (a.cover || !a.coverId || noThumb.has(a.coverId)) return covImg(full, onFail);
+    if (a.cover || !a.coverId || noThumb.has(a.coverId)) return covImg(full, onFail, '', true);
     var tu = CFG.url.replace(/\/+$/, '') + '/storage/v1/object/public/covers/' + thumbPath(a.coverId), id = a.coverId;
     var img = covImg(tu, function () {
       noThumb.add(id);
-      var i2 = covImg(full, onFail);
+      var i2 = covImg(full, onFail, '', true);
       if (img.parentNode) img.replaceWith(i2); else onFail && onFail();
-    });
+    }, '', true);
     return img;
   }
   function dropUrl(id) { var c = urlCache.get(id); if (c) { URL.revokeObjectURL(c.url); urlCache.delete(id); } }
