@@ -466,7 +466,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
       <button type="button" class="btn" id="btn-install" hidden>Installa l'app</button>
       <button type="button" class="btn" id="btn-out">Esci</button>
     </div>
-    <p class="hint" style="text-align:center;margin:4px 0 0">inBOX · versione 1.5</p>
+    <p class="hint" style="text-align:center;margin:4px 0 0">inBOX · versione 1.6</p>
     <p class="hint" id="acct"></p>
     <div class="seg" id="theme-seg" role="group" aria-label="Tema dell’app"><button type="button" data-theme-mode="auto">Sistema</button><button type="button" data-theme-mode="light">Chiaro</button><button type="button" data-theme-mode="dark">Scuro</button></div>
     <input type="file" id="in-bk" accept=".json,application/json" hidden>
@@ -668,7 +668,9 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
   }
   function uid() { return (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2); }
   function numLabel(n) { return !n ? 'volume unico' : isNum(n) ? 'n. ' + n : n; }
-  function cmp(a, b) { return a.collana.localeCompare(b.collana, 'it') || a.numero.localeCompare(b.numero, 'it', { numeric: true }); }
+  // un solo confrontatore riusato: localeCompare con la lingua crea ogni volta un confrontatore nuovo, e su 5800 albi sul telefono pesa
+  var COLL = new Intl.Collator('it'), COLLN = new Intl.Collator('it', { numeric: true });
+  function cmp(a, b) { return COLL.compare(a.collana, b.collana) || COLLN.compare(a.numero, b.numero); }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
   /* tasto/gesto "indietro" di Android (e del browser): ogni livello aperto (scheda, serie, selezione, ricerca, tab) occupa una voce della cronologia */
@@ -1621,13 +1623,30 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
     }
     return wrap;
   }
+  // lista a blocchi: con migliaia di albi sul telefono si disegna solo l'inizio e il resto si aggiunge scorrendo
+  var CHUNK = 60, shownN = CHUNK, lastSig = '', moreObs = null;
+  function chunkRender(parent, total, build, sentinelParent) {
+    var i = 0, sp = sentinelParent || parent, s = null;
+    function upto(n) { n = Math.min(total, n); for (; i < n; i++) { var el = build(i); if (el) { if (s && s.parentNode === parent) parent.insertBefore(el, s); else parent.append(el); } } }
+    if (!('IntersectionObserver' in window)) { upto(total); return; }
+    upto(shownN);
+    if (i >= total) return;
+    s = h('div', { class: 'more', 'aria-hidden': 'true' }); sp.append(s);
+    moreObs = new IntersectionObserver(function (es) {
+      if (!es[0].isIntersecting) return;
+      upto(i + CHUNK); shownN = Math.max(shownN, i);
+      if (i >= total) { moreObs.disconnect(); moreObs = null; s.remove(); return; }
+      moreObs.unobserve(s); moreObs.observe(s);
+    }, { rootMargin: '1500px 0px' });
+    moreObs.observe(s);
+  }
   function renderList() {
     var all = listAll();
     var inBox = all.filter(function (a) { return a.box; }).length;
     $('#prog-t').textContent = all.length ? 'Messi in box: ' + inBox + ' di ' + all.length : 'Nessun albo';
     $('#prog-b').style.width = all.length ? Math.round(inBox / all.length * 100) + '%' : '0%';
     var sel = $('#fbox'), cur = sel.value;
-    var boxes = Array.from(new Set(all.map(function (a) { return a.box; }).filter(Boolean))).sort(function (x, y) { return x.localeCompare(y, 'it', { numeric: true }); });
+    var boxes = Array.from(new Set(all.map(function (a) { return a.box; }).filter(Boolean))).sort(COLLN.compare);
     sel.textContent = '';
     sel.append(h('option', { value: '', text: 'Tutti i box' }), h('option', { value: '__none', text: 'Senza box' }));
     boxes.forEach(function (b) { sel.append(h('option', { value: b, text: boxLabel(b) })); });
@@ -1638,6 +1657,9 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
       if (bx === '__none' ? !!a.box : (bx && a.box !== bx)) return false;
       return !q || [a.collana, a.numero, a.editore, a.box, a.anno, a.titolo].join(' ').toLowerCase().indexOf(q) >= 0;
     }).sort(cmp);
+    var sig = [q, bx, cv, selMode ? 'sel' : viewMode].join('|');
+    if (sig !== lastSig) { lastSig = sig; shownN = CHUNK; }
+    if (moreObs) { moreObs.disconnect(); moreObs = null; }
     var g = $('#groups');
     g.textContent = '';
     if (!all.length) {
@@ -1651,9 +1673,10 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
       if (asMode === 'box') {
         var byBox = new Map();
         items.forEach(function (a) { if (!a.box) return; if (!byBox.has(a.box)) byBox.set(a.box, []); byBox.get(a.box).push(a); });
-        var bkeys = Array.from(byBox.keys()).sort(function (x, y) { return x.localeCompare(y, 'it', { numeric: true }); });
+        var bkeys = Array.from(byBox.keys()).sort(COLLN.compare);
         if (!bkeys.length) g.append(h('p', { class: 'hint', text: 'Nessun box con albi.' }));
-        bkeys.forEach(function (b) {
+        chunkRender(g, bkeys.length, function (bi) {
+          var b = bkeys[bi];
           var barr = byBox.get(b), bid = 'b:' + b, bopen = isOpen(bid, filtering), sg = groupBy(barr);
           var head = h('button', { type: 'button', class: 'gh', 'aria-expanded': String(bopen), onclick: function () { toggleOpen(bid, filtering); } },
             h('span', { class: 'tl' }, boxCover(barr), h('span', { class: 't', text: boxLabel(b) })),
@@ -1666,15 +1689,16 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
             sg.forEach(function (arr, k) { inner.append(serieEl(arr, 's:' + b + '|' + k, filtering, false)); });
             wrap.append(inner);
           }
-          g.append(wrap);
+          return wrap;
         });
       } else {
-        var groups = groupBy(items);
-        if (asMode === 'grid') g.append(h('div', { class: 'grid3' }));
-        groups.forEach(function (arr, k) {
-          if (asMode === 'grid') { g.firstChild.append(tileEl(arr)); return; }
-          g.append(serieEl(arr, k, filtering, true));
-        });
+        var groups = groupBy(items), gk = Array.from(groups.keys());
+        var gridEl = null;
+        if (asMode === 'grid') { gridEl = h('div', { class: 'grid3' }); g.append(gridEl); }
+        chunkRender(gridEl || g, gk.length, function (i) {
+          var arr = groups.get(gk[i]);
+          return asMode === 'grid' ? tileEl(arr) : serieEl(arr, gk[i], filtering, true);
+        }, g);
       }
     }
     lastVisible = items;
@@ -2590,12 +2614,20 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 
   /* ---------- insieme ---------- */
   function scheduleRender() { if (renderQueued) return; renderQueued = true; requestAnimationFrame(function () { renderQueued = false; renderAll(); }); }
-  function renderAll() {
-    function fill(el, vals) { el.textContent = ''; Array.from(new Set(vals)).sort(function (a, b) { return a.localeCompare(b, 'it', { numeric: true }); }).forEach(function (v) { el.append(h('option', { value: v })); }); }
+  var listsDirty = true;
+  function fillLists() {
+    listsDirty = false;
+    function fill(el, vals) { el.textContent = ''; Array.from(new Set(vals)).sort(COLLN.compare).forEach(function (v) { el.append(h('option', { value: v })); }); }
     var all = listAll();
     fill($('#dl-col'), all.map(function (a) { return a.collana; }));
     fill($('#dl-ed'), all.map(function (a) { return a.editore; }));
     fill($('#dl-box'), all.map(function (a) { return a.box; }).filter(Boolean));
+  }
+  document.addEventListener('focusin', function (e) { var t = e.target; if (listsDirty && t && t.getAttribute && t.getAttribute('list')) fillLists(); });
+  function renderAll() {
+    var all = listAll();
+    listsDirty = true; // i suggerimenti (collana, editore, box) si preparano solo quando tocchi un campo che li usa
+    var ae = document.activeElement; if (ae && ae.getAttribute && ae.getAttribute('list')) fillLists();
     renderMatches(); renderRecent(); renderList(); renderQueue(); renderSync();
     if (editId) renderSheetCover();
     var inBox = all.filter(function (a) { return a.box; }).length;
