@@ -1,7 +1,8 @@
 /* Service worker di inBOX: apre l'app anche senza rete.
    Cambia VERSION quando pubblichi una nuova versione dei file. */
-var VERSION = '1.8';
+var VERSION = '1.9';
 var SHELL = 'albi-shell-' + VERSION;
+var FONTS = 'albi-fonts-v1'; // i caratteri stanno in una cache a parte, piccola: nella cache delle copertine ogni ricerca costa troppo
 var RUNTIME = 'albi-runtime-v3';
 var FILES = ['./', 'index.html', 'config.js', 'vendor/supabase.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
@@ -15,9 +16,10 @@ self.addEventListener('activate', function (e) {
   }).then(function () { return self.clients.claim(); }));
 });
 
-function swr(req, cacheName) {
+// exact=true: ricerca per indirizzo preciso. Con ignoreSearch il browser scorre TUTTE le voci della cache: con migliaia di copertine ci mette secondi sul telefono
+function swr(req, cacheName, exact) {
   return caches.open(cacheName).then(function (cache) {
-    return cache.match(req, { ignoreSearch: true }).then(function (hit) {
+    return cache.match(req, exact ? undefined : { ignoreSearch: true }).then(function (hit) {
       var net = fetch(req).then(function (res) {
         if (res && (res.ok || res.type === 'opaque')) cache.put(req, res.clone());
         return res;
@@ -59,7 +61,7 @@ self.addEventListener('fetch', function (e) {
   // le copertine non cambiano mai (ogni caricamento ha un nome nuovo): una volta in cache si servono subito, senza riscaricarle
   if (url.pathname.indexOf('/storage/v1/object/public/covers/') >= 0) {
     e.respondWith(caches.open(RUNTIME).then(function (cache) {
-      return cache.match(req, { ignoreSearch: true }).then(function (hit) {
+      return cache.match(req).then(function (hit) {
         if (hit && hit.type !== 'opaque') return hit;
         return fetch(req).then(function (res) {
           if (res && res.ok && res.type !== 'opaque') cache.put(req, res.clone()).catch(function () {});
@@ -70,6 +72,6 @@ self.addEventListener('fetch', function (e) {
     return;
   }
   if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com') {
-    e.respondWith(swr(req, RUNTIME));
+    e.respondWith(swr(req, FONTS, true));
   }
 });
